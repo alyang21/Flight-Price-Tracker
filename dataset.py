@@ -6,15 +6,23 @@ tested on exactly the same examples.
 
 One example = one route + departure date, as seen on one observation day.
 Label = 1 if the cheapest price is higher HORIZON_DAYS later, else 0.
+
+Data source: if S3_BUCKET is set, snapshots are read from
+s3://<bucket>/data/processed/; otherwise from the local data/processed folder.
 """
 
 import glob
+import io
+import os
+from functools import cache
 from pathlib import Path
 
 import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parent
 PROCESSED_DIR = BASE_DIR / "data" / "processed"
+S3_BUCKET = os.getenv("S3_BUCKET")  # None means "read locally"
+S3_PREFIX = "data/processed/"
 
 HORIZON_DAYS = 7
 MIN_CHANGE = 0.5  # dollars; smaller differences count as "no change"
@@ -34,12 +42,42 @@ CITY_ALIASES = {"SWF": "NYC", "ONT": "LAX", "LGB": "LAX"}
 
 
 # ── Section 1: Load and clean snapshots ──────────────────────────────────────
-def load_snapshots() -> pd.DataFrame:
-    """Load every daily CSV, label routes, and drop early test routes."""
+def _read_local() -> list[pd.DataFrame]:
     files = sorted(glob.glob(str(PROCESSED_DIR / "*.csv")))
     if not files:
         raise SystemExit(f"No snapshot files found in {PROCESSED_DIR}")
-    df = pd.concat((pd.read_csv(f) for f in files), ignore_index=True)
+    return [pd.read_csv(f) for f in files]
+
+
+def _read_s3() -> list[pd.DataFrame]:
+    import boto3  # only needed when reading from S3
+
+    s3 = boto3.client("s3")
+    # A single list call returns at most 1,000 objects; the paginator keeps
+    # requesting pages, so this still works once there are years of files.
+    keys = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=S3_BUCKET, Prefix=S3_PREFIX):
+        keys += [obj["Key"] for obj in page.get("Contents", []) if obj["Key"].endswith(".csv")]
+    if not keys:
+        raise SystemExit(f"No snapshot files found in s3://{S3_BUCKET}/{S3_PREFIX}")
+    print(f"Reading {len(keys)} snapshot files from s3://{S3_BUCKET}/{S3_PREFIX}")
+    frames = []
+    for key in sorted(keys):
+        body = s3.get_object(Bucket=S3_BUCKET, Key=key)["Body"].read()
+        frames.append(pd.read_csv(io.BytesIO(body)))
+    return frames
+
+
+@cache
+def _load_all() -> pd.DataFrame:
+    """Read every snapshot once per run, from S3 or local disk."""
+    frames = _read_s3() if S3_BUCKET else _read_local()
+    return pd.concat(frames, ignore_index=True)
+
+
+def load_snapshots() -> pd.DataFrame:
+    """Load every daily CSV, label routes, and drop early test routes."""
+    df = _load_all().copy()  # copy, so callers can't change the cached data
     df["route"] = (
         df.origin.replace(CITY_ALIASES) + "-" + df.destination.replace(CITY_ALIASES)
     )

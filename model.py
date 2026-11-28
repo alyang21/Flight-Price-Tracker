@@ -5,6 +5,7 @@ Trains a small neural network on the same examples and the same time-based
 split as baseline.py, then compares it against the best baseline.
 """
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,8 @@ from dataset import (
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "models" / "price_direction.pt"
+S3_BUCKET = os.getenv("S3_BUCKET")  # if set, the model is also uploaded here
+S3_MODEL_KEY = "models/price_direction.pt"
 
 NUMERIC_FEATURES = [
     "days_until_departure",
@@ -33,7 +36,7 @@ LEARNING_RATE = 1e-3
 WEIGHT_DECAY = 1e-3  # penalizes large weights, which discourages overfitting
 
 # Experiment switch: include route and day-of-week one-hot inputs or not.
-USE_ROUTE_AND_DOW = False  # False won the ablation on current data
+USE_ROUTE_AND_DOW = True  # Reset to true after more data is collected
 
 
 # ── Section 1: Turn dataframe rows into numeric feature matrices ─────────────
@@ -170,6 +173,12 @@ def main() -> None:
         MODEL_PATH,
     )
     print(f"\nSaved model to {MODEL_PATH.relative_to(BASE_DIR)}")
+
+    if S3_BUCKET:
+        import boto3  # only needed when uploading to S3
+
+        boto3.client("s3").upload_file(str(MODEL_PATH), S3_BUCKET, S3_MODEL_KEY)
+        print(f"Uploaded model to s3://{S3_BUCKET}/{S3_MODEL_KEY}")
 
 
 if __name__ == "__main__":
